@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio Bouncing Balls</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #020617;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: rgba(2, 6, 23, 0.95);
+            color: white;
+            z-index: 100;
+            transition: opacity 0.5s;
+            padding: 20px;
+        }
+        #meter-container {
+            position: absolute;
+            bottom: 60px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 200px;
+            height: 10px;
+            background: #1e293b;
+            border-radius: 5px;
+            overflow: hidden;
+            display: none;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        #meter-bar {
+            height: 100%;
+            width: 0%;
+            background: #3b82f6;
+            transition: width 0.05s ease-out;
+        }
+        .action-btn {
+            background: #2563eb;
+            color: white;
+            padding: 14px 28px;
+            border-radius: 99px;
+            font-weight: bold;
+            transition: all 0.2s;
+            box-shadow: 0 4px 15px rgba(37, 99, 235, 0.3);
+        }
+        .action-btn:hover {
+            background: #1d4ed8;
+            transform: scale(1.05);
+        }
+        .demo-btn {
+            background: rgba(255, 255, 255, 0.1);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 99px;
+            font-size: 0.875rem;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-overlay">
+        <div id="main-view" class="flex flex-col items-center text-center">
+            <h1 class="text-4xl font-bold mb-4">Audio Bounce</h1>
+            <p class="mb-8 opacity-70 max-w-sm">Le palline reagiscono al volume del tuo microfono.</p>
+            
+            <button id="start-btn" class="action-btn mb-4">
+                Attiva Microfono
+            </button>
+            
+            <button id="demo-btn" class="demo-btn">
+                Oppure prova la Demo (Senza Mic)
+            </button>
+        </div>
+
+        <div id="sites-error" class="hidden flex flex-col items-center text-center max-w-sm">
+            <div class="bg-red-500/20 border border-red-500/40 p-6 rounded-2xl">
+                <h2 class="text-xl font-bold text-red-400 mb-2">Restrizione Google Sites</h2>
+                <p class="text-sm opacity-80 mb-6">
+                    Google Sites blocca l'audio negli embed. Per usare il microfono devi aprire l'app in una scheda separata.
+                </p>
+                <button id="fix-btn" class="action-btn bg-red-600 hover:bg-red-500 shadow-red-500/30">
+                    APRI IN NUOVA SCHEDA
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="meter-container">
+        <div id="meter-bar"></div>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const startBtn = document.getElementById('start-btn');
+        const demoBtn = document.getElementById('demo-btn');
+        const fixBtn = document.getElementById('fix-btn');
+        const mainView = document.getElementById('main-view');
+        const sitesError = document.getElementById('sites-error');
+        const uiOverlay = document.getElementById('ui-overlay');
+        const meterContainer = document.getElementById('meter-container');
+        const meterBar = document.getElementById('meter-bar');
+
+        let width, height, balls = [];
+        const gravity = 0.35, friction = 0.98, bounce = 0.75;
+        let audioContext, analyser, dataArray, isRunning = false, isDemo = false, lastPeakTime = 0;
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        class Ball {
+            constructor(x, radius) {
+                this.x = x; this.y = -radius; this.radius = radius;
+                this.vx = (Math.random() - 0.5) * 15; this.vy = 2;
+                this.color = `hsl(${Math.random() * 360}, 85%, 65%)`;
+                this.life = 1.0;
+            }
+            update() {
+                this.vy += gravity; this.x += this.vx; this.y += this.vy;
+                if (this.y + this.radius > height) {
+                    this.y = height - this.radius; this.vy *= -bounce; this.vx *= friction;
+                    if (Math.abs(this.vy) < 1.5) this.vy = 0;
+                }
+                if (this.x + this.radius > width || this.x - this.radius < 0) {
+                    this.vx *= -bounce;
+                    this.x = this.x < this.radius ? this.radius : width - this.radius;
+                }
+                if (Math.abs(this.vy) < 0.5 && this.y > height - this.radius - 5) {
+                    this.life -= 0.008;
+                }
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = Math.max(0, this.life);
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                const grad = ctx.createRadialGradient(this.x - this.radius * 0.3, this.y - this.radius * 0.3, this.radius * 0.1, this.x, this.y, this.radius);
+                grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.3, this.color); grad.addColorStop(1, '#000000');
+                ctx.fillStyle = grad; ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        async function initAudio() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                if (audioContext.state === 'suspended') await audioContext.resume();
+                analyser = audioContext.createAnalyser();
+                const source = audioContext.createMediaStreamSource(stream);
+                analyser.fftSize = 512;
+                source.connect(analyser);
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+                hideOverlay();
+                isRunning = true;
+                animate();
+            } catch (err) {
+                mainView.classList.add('hidden');
+                sitesError.classList.remove('hidden');
+            }
+        }
+
+        function startDemo() {
+            isDemo = true;
+            hideOverlay();
+            animate();
+        }
+
+        function hideOverlay() {
+            uiOverlay.style.opacity = '0';
+            setTimeout(() => uiOverlay.style.display = 'none', 500);
+            meterContainer.style.display = 'block';
+        }
+
+        function detectSound() {
+            if (isDemo) {
+                if (Math.random() < 0.02) {
+                    balls.push(new Ball(Math.random() * width, 20 + Math.random() * 60));
+                }
+                return;
+            }
+            if (!isRunning) return;
+            analyser.getByteTimeDomainData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+                const amp = (dataArray[i] - 128) / 128;
+                sum += amp * amp;
+            }
+            const volume = Math.sqrt(sum / dataArray.length) * 100;
+            meterBar.style.width = Math.min(100, volume * 5) + "%";
+            const now = Date.now();
+            if (volume > 3 && now - lastPeakTime > 120) {
+                balls.push(new Ball(Math.random() * width, Math.min(130, Math.max(15, volume * 6))));
+                lastPeakTime = now;
+            }
+        }
+
+        function animate() {
+            ctx.fillStyle = 'rgba(2, 6, 23, 0.4)';
+            ctx.fillRect(0, 0, width, height);
+            detectSound();
+            for (let i = balls.length - 1; i >= 0; i--) {
+                balls[i].update(); balls[i].draw();
+                if (balls[i].life <= 0) balls.splice(i, 1);
+            }
+            if (balls.length > 50) balls.shift();
+            requestAnimationFrame(animate);
+        }
+
+        function forceExternal() {
+            const blob = new Blob([document.documentElement.outerHTML], {type: 'text/html'});
+            const url = URL.createObjectURL(blob);
+            window.open(url, '_blank');
+        }
+
+        startBtn.addEventListener('click', initAudio);
+        demoBtn.addEventListener('click', startDemo);
+        fixBtn.addEventListener('click', forceExternal);
+    </script>
+</body>
+</html>
